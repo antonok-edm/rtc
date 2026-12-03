@@ -251,6 +251,7 @@ impl RTCPeerConnection {
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            is_answer: false,
         };
         RTCPeerConnection::populate_sdp(
             d,
@@ -271,6 +272,7 @@ impl RTCPeerConnection {
         include_unmatched: bool,
         connection_role: ConnectionRole,
         ignore_rid_pause_for_recv: bool,
+        is_answer: bool,
     ) -> Result<SessionDescription> {
         let mut d = SessionDescription::new_jsep_session_description(false);
         d = d.with_value_attribute(ATTR_KEY_MSID_SEMANTIC.to_owned(), "WMS *".to_owned());
@@ -328,6 +330,7 @@ impl RTCPeerConnection {
                             transceiver_index: i,
                             match_extensions: extensions,
                             rid_map: get_rids(media),
+                            peer_direction: direction,
                             ..Default::default()
                         });
                     } else {
@@ -396,6 +399,7 @@ impl RTCPeerConnection {
             write_ssrc_attributes_for_simulcast: self
                 .setting_engine
                 .write_ssrc_attributes_for_simulcast,
+            is_answer,
         };
         RTCPeerConnection::populate_sdp(
             d,

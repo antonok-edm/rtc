@@ -864,6 +864,7 @@ impl RTCPeerConnection {
                 true, /*includeUnmatched */
                 DEFAULT_DTLS_ROLE_OFFER.to_connection_role(),
                 false,
+                false, /*is_answer */
             )?
         };
 
@@ -1030,6 +1031,7 @@ impl RTCPeerConnection {
             false, /*includeUnmatched */
             connection_role,
             self.setting_engine.ignore_rid_pause_for_recv,
+            true, /*is_answer */
         )?;
 
         update_sdp_origin(&mut self.sdp_origin, &mut d);
@@ -1434,13 +1436,13 @@ impl RTCPeerConnection {
                             continue;
                         }
 
+                        // A transceiver referenced by an inactive offer is not stopped
+                        // (JSEP 5.3.1): the answerer merely answers inactive for that
+                        // section, and a later offer (unhold) must be able to resume
+                        // sending and receiving. Stopping here made hold irreversible.
                         let transceiver = if let Some(i) =
                             RTCPeerConnection::find_by_mid(mid_value, &self.rtp_transceivers)
                         {
-                            if direction == RTCRtpTransceiverDirection::Inactive {
-                                self.rtp_transceivers[i]
-                                    .stop(&self.media_engine, &mut self.interceptor)?;
-                            }
                             Some(&mut self.rtp_transceivers[i])
                         } else {
                             RTCPeerConnection::satisfy_type_and_direction(
