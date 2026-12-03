@@ -7,9 +7,7 @@ use crate::rtp_transceiver::rtp_sender::rtp_codec::{
     CodecMatch, codec_parameters_fuzzy_search, find_rtx_payload_type,
 };
 use crate::rtp_transceiver::rtp_sender::{RTCRtpCodecParameters, RtpCodecKind};
-use crate::rtp_transceiver::{
-    PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit, fmtp,
-};
+use crate::rtp_transceiver::{PayloadType, RTCRtpTransceiverDirection, RTCRtpTransceiverInit};
 use interceptor::Interceptor;
 use log::trace;
 use sdp::MediaDescription;
@@ -337,27 +335,12 @@ impl RTCRtpTransceiverInternal {
                     // removed matched codec for next round
                     remote_codecs.remove(remote_codec_idx);
 
-                    let needle_fmtp = fmtp::parse(
-                        match_codec.rtp_codec.mime_type.as_str(),
-                        //match_codec.RTPCodecCapability.ClockRate,
-                        //match_codec.RTPCodecCapability.Channels,
-                        match_codec.rtp_codec.sdp_fmtp_line.as_str(),
-                    );
-
-                    for left_codec_idx in (0..left_codecs.len()).rev() {
-                        let left_codec = &left_codecs[left_codec_idx];
-                        let left_codec_fmtp = fmtp::parse(
-                            left_codec.rtp_codec.mime_type.as_str(),
-                            //left_codec.RTPCodecCapability.ClockRate,
-                            //left_codec.RTPCodecCapability.Channels,
-                            left_codec.rtp_codec.sdp_fmtp_line.as_str(),
-                        );
-
-                        if needle_fmtp.match_fmtp(&*left_codec_fmtp) {
-                            left_codecs.remove(left_codec_idx);
-                            break;
-                        }
-                    }
+                    // Remove the codec that was matched, identified by payload type: an
+                    // fmtp-only comparison could consume a different clock-rate variant of
+                    // the same subtype (e.g. remove the registered telephone-event/8000
+                    // because a matched /48000 entry is fmtp-compatible with it) and make
+                    // the next remote codec fall back to a partial or missing match.
+                    left_codecs.retain(|left_codec| left_codec.payload_type != match_codec.payload_type);
                 }
             }
 

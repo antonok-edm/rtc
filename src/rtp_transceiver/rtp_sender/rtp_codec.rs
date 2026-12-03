@@ -156,6 +156,9 @@ pub(crate) fn codec_parameters_fuzzy_search(
 
     // First attempt to match on mime_type + sdpfmtp_line
     for c in haystack {
+        if !clock_rates_compatible(needle_rtp_codec.clock_rate, c.rtp_codec.clock_rate) {
+            continue;
+        }
         let cfmpt = fmtp::parse(&c.rtp_codec.mime_type, &c.rtp_codec.sdp_fmtp_line);
         if needle_fmtp.match_fmtp(&*cfmpt) {
             return (c.clone(), CodecMatch::Exact);
@@ -164,12 +167,30 @@ pub(crate) fn codec_parameters_fuzzy_search(
 
     // Fallback to just mime_type
     for c in haystack {
+        if !clock_rates_compatible(needle_rtp_codec.clock_rate, c.rtp_codec.clock_rate) {
+            continue;
+        }
         if c.rtp_codec.mime_type.to_uppercase() == needle_rtp_codec.mime_type.to_uppercase() {
             return (c.clone(), CodecMatch::Partial);
         }
     }
 
     (RTCRtpCodecParameters::default(), CodecMatch::None)
+}
+
+/// Whether two clock rates can belong to the same codec.
+///
+/// The clock rate is part of an `a=rtpmap` declaration's identity (RFC 8859), so two
+/// differently-clocked variants of the same subtype — e.g. `telephone-event/8000` and
+/// `telephone-event/48000` — are distinct codecs and must not be mapped onto each other:
+/// answer `telephone-event/48000` with the payload type of a locally registered
+/// `telephone-event/8000` and the offerer ends up with two `a=rtpmap` entries for one
+/// payload type while the 8000 Hz entry (needed alongside G.711/G.722) is lost.
+///
+/// A zero clock rate means "unspecified" and matches anything, so callers that pass a
+/// codec with only its MIME type filled in keep the pre-existing lenient behavior.
+fn clock_rates_compatible(a: u32, b: u32) -> bool {
+    a == 0 || b == 0 || a == b
 }
 
 /// Searches for a matching encoding in available codecs.
@@ -366,5 +387,104 @@ mod rtx_apt_test {
         assert_eq!(parse_rtx_apt("apt=notanumber"), None);
         // Out of the u8 payload-type range.
         assert_eq!(parse_rtx_apt("apt=300"), None);
+    }
+}
+
+#[cfg(test)]
+mod fuzzy_search_test {
+    use super::{
+        CodecMatch, RTCRtpCodec, RTCRtpCodecParameters, codec_parameters_fuzzy_search,
+    };
+
+    fn codec(mime: &str, clock_rate: u32, fmtp: &str, payload_type: u8) -> RTCRtpCodecParameters {
+        RTCRtpCodecParameters {
+            rtp_codec: RTCRtpCodec {
+                mime_type: mime.to_owned(),
+                clock_rate,
+                channels: 0,
+                sdp_fmtp_line: fmtp.to_owned(),
+                rtcp_feedback: vec![],
+            },
+            payload_type,
+        }
+    }
+
+    fn needle(mime: &str, clock_rate: u32, fmtp: &str) -> RTCRtpCodec {
+        RTCRtpCodec {
+            mime_type: mime.to_owned(),
+            clock_rate,
+            channels: 0,
+            sdp_fmtp_line: fmtp.to_owned(),
+            rtcp_feedback: vec![],
+        }
+    }
+
+    #[test]
+    fn same_mime_different_clock_rate_is_not_a_match() {
+        // `telephone-event/8000` and `telephone-event/48000` are distinct codecs: the
+        // clock rate is part of the rtpmap identity (RFC 8859), so neither an exact nor a
+        // partial (mime-only) match may map one onto the other.
+        let haystack = vec![codec("audio/telephone-event", 8000, "0-16", 101)];
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("audio/telephone-event", 48000, ""), &haystack);
+        assert_eq!(match_type, CodecMatch::None);
+        assert_eq!(matched.payload_type, 0);
+    }
+
+    #[test]
+    fn same_mime_same_clock_rate_matches() {
+        let haystack = vec![
+            codec("audio/telephone-event", 48000, "0-16", 110),
+            codec("audio/telephone-event", 8000, "0-16", 126),
+        ];
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("audio/telephone-event", 8000, ""), &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.payload_type, 126);
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("audio/telephone-event", 48000, ""), &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.payload_type, 110);
+    }
+
+    #[test]
+    fn unspecified_needle_clock_rate_still_matches_any_clock_rate() {
+        // A needle with clock rate 0 ("unspecified") keeps the lenient behavior so
+        // callers passing only a mime type are not broken.
+        let haystack = vec![codec("audio/telephone-event", 8000, "0-16", 101)];
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("audio/telephone-event", 0, ""), &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.payload_type, 101);
+    }
+
+    #[test]
+    fn unspecified_haystack_clock_rate_still_matches_any_clock_rate() {
+        let haystack = vec![codec("audio/telephone-event", 0, "0-16", 101)];
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("audio/telephone-event", 48000, ""), &haystack);
+        assert_eq!(match_type, CodecMatch::Exact);
+        assert_eq!(matched.payload_type, 101);
+    }
+
+    #[test]
+    fn partial_match_also_respects_clock_rate() {
+        // Differing fmtp still falls back to a partial match — but only within the same
+        // clock rate.
+        let haystack = vec![codec("video/H264", 90000, "profile-level-id=42001f", 102)];
+
+        let (matched, match_type) =
+            codec_parameters_fuzzy_search(&needle("video/H264", 90000, "profile-level-id=42e01f",), &haystack);
+        assert_eq!(match_type, CodecMatch::Partial);
+        assert_eq!(matched.payload_type, 102);
+
+        let (_, match_type) =
+            codec_parameters_fuzzy_search(&needle("video/H264", 180000, "profile-level-id=42e01f",), &haystack);
+        assert_eq!(match_type, CodecMatch::None);
     }
 }
